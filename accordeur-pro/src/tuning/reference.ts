@@ -63,8 +63,8 @@ export interface OctavePair { j: number; name: string; cents: number; beatHz: nu
 /**
  * Toutes les paires de l'octave entre la note jouée et une note accordée à l'octave (ref = midi ± 12).
  * cents : écart de la note jouée pour que cette paire ne batte pas ; beatHz : battement de la paire (+ si la note jouée est trop haute).
- * Poids : amplitude de la plus faible des deux partielles (c'est elle qui fixe la profondeur du battement) × fréquence²
- * (à écart égal en cents, une paire plus aiguë bat plus vite). Minimiser Σ poids × écart², c'est rendre l'octave la moins battante à l'oreille.
+ * Poids : amplitude de la plus faible des deux partielles (c'est elle qui fixe la profondeur du battement) × fréquence
+ * (à écart égal en cents, une paire plus aiguë bat plus vite). Hypothèse de départ, à régler sur les enregistrements de vrais accords.
  */
 export function octavePairs(midi: number, refMidi: number, ref: TunedNote, f0: number, B: number, partials?: PartialMatch[]): OctavePair[] {
   const playedIsLo = midi < refMidi, out: OctavePair[] = [];
@@ -74,7 +74,7 @@ export function octavePairs(midi: number, refMidi: number, ref: TunedNote, f0: n
     const fP = live ? live.freq : kP * f0 * Math.sqrt(1 + B * kP * kP), fR = partial(ref, kR);
     const measured = !!live && !!rp;
     const amp = measured ? Math.pow(10, Math.min(live!.magDb, rp![1]) / 20) : 0;
-    out.push({ j, name: `${2 * j}:${j}`, cents: 1200 * Math.log2(fP / fR), beatHz: fP - fR, measured, w: amp * fR * fR });
+    out.push({ j, name: `${2 * j}:${j}`, cents: 1200 * Math.log2(fP / fR), beatHz: fP - fR, measured, w: amp * fR });
   }
   return out;
 }
