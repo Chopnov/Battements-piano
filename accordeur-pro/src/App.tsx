@@ -6,10 +6,10 @@ import {
   PROFILES, OCTAVES, profileB, refinedB, stretchCurve, toleranceFor, frLabel, medianB, isOutlier,
   type Measures, type OctaveType,
 } from './tuning/stretch';
-import { constraintsFor, combine, test3m6M, noteLabel, partial, summarizePartials, type Tuned, type Constraint } from './tuning/reference';
+import { constraintsFor, combine, test3m6M, noteLabel, partial, summarizePartials, fallbackCents, type Tuned, type Constraint } from './tuning/reference';
 import type { PartialMatch } from './dsp/types';
 
-export const VERSION = '0.7.0-essai';
+export const VERSION = '0.7.1-essai';
 
 /** Notes proposées pour la mesure rapide « médium » : un La par octave de La2 à La6. */
 const QUICK = [45, 57, 69, 81, 93];
@@ -68,6 +68,7 @@ export function App() {
   const la4Ref = useRef(cfg.la4); la4Ref.current = cfg.la4;
   const tunedRef = useRef(cfg.tuned); tunedRef.current = cfg.tuned;
   const octRef = useRef(cfg.oct); octRef.current = cfg.oct;
+  const cfgOffset = useRef(cfg.offset); cfgOffset.current = cfg.offset;
   const detail = useRef<Detail | null>(null);
   const [showDetail, setShowDetail] = useState(false);
 
@@ -95,15 +96,17 @@ export function App() {
       const Bnow = e.fused?.B ?? f.fit.B;
       const comb = combine(constraintsFor(midi, tunedRef.current, octRef.current, f.fit.f0, Bnow, f.fit.partials));
       const vCurve = f.note.cents - target.current(midi);
-      const v = comb ? comb.cents : vCurve;
+      // la courbe générique ne pilote jamais la cible : sans intervalle avec une note accordée, approche en tempérament égal
+      const fb = comb ? null : fallbackCents(midi, tunedRef.current, f.fit.f0, Bnow, la4Ref.current, cfgOffset.current);
+      const v = comb ? comb.cents : fb!.cents;
       // garde-fous : note déjà accordée qui a bougé, références qui se contredisent, cible loin de la courbe
       const mem = tunedRef.current[midi], tol = toleranceFor(midi, la4Ref.current);
       const drift = mem ? 1200 * Math.log2(f.fit.f0 / mem.f0) : 0;
       const warn: string[] = [];
       if (mem && Math.abs(drift) > tol) warn.push(`a bougé de ${drift > 0 ? '+' : '−'}${fmt(Math.abs(drift))} ct`);
       if (comb && comb.parts.length > 1 && comb.spread > 1.5) warn.push(`références en désaccord ±${fmt(comb.spread)} ct`);
-      if (comb && Math.abs(vCurve - v) > 10) warn.push(`loin de la courbe (${vCurve - v > 0 ? '−' : '+'}${fmt(Math.abs(vCurve - v), 0)} ct)`);
-      S.refLabel = [comb ? comb.label : 'courbe', ...warn].join(' · ');
+      if (Math.abs(vCurve - v) > 10) warn.push(`loin de la courbe (${vCurve - v > 0 ? '−' : '+'}${fmt(Math.abs(vCurve - v), 0)} ct)`);
+      S.refLabel = [comb ? comb.label : fb!.label, ...warn].join(' · ');
       const mb = comb?.main.beatHz;
       S.beat = mb ?? null; S.beatName = mb != null ? (comb!.main.mainPair ? `octave ${comb!.main.mainPair}` : comb!.main.label.split(' sur ')[0]) : '';
       detail.current = { midi, parts: comb?.parts ?? [], cents: v, curve: vCurve, test: test3m6M(midi, { f0: f.fit.f0, B: Bnow }, tunedRef.current) };
@@ -301,7 +304,7 @@ function DetailPanel({ detail, onClose }: { detail: React.RefObject<Detail | nul
       <p className="mb-2 text-xs text-[#7d8795]">Chaque ligne : où en est la note pour cet intervalle seul. Les octaves décident (compromis pondéré) ; quintes, quartes et douzièmes servent de contrôle. Touche pour fermer.</p>
       {!d ? <p className="text-[#7d8795]">Joue une note.</p> : <>
         <div className="flex justify-between border-b border-[#222a34] pb-1 font-semibold"><span>{noteLabel(d.midi)} ({d.midi - 20}) · compromis</span><span className="tabular-nums">{sgn(d.cents)}</span></div>
-        {d.parts.length === 0 && <p className="py-1 text-[#7d8795]">Aucune note accordée à l'octave, la quinte, la quarte, la douzième ou la double octave : la courbe sert de repère.</p>}
+        {d.parts.length === 0 && <p className="py-1 text-[#7d8795]">Aucune note accordée à l'octave, la quinte, la quarte, la douzième ou la double octave : approche en tempérament égal depuis la note accordée la plus proche (ou le diapason). La courbe ne sert jamais de cible.</p>}
         {[...d.parts].sort((a, b) => b.weight - a.weight).map((c, i) => (
           <div key={i} className="flex justify-between py-0.5 tabular-nums">
             <span className={c.used ? 'text-[#c3cad3]' : 'text-[#7d8795]'}>{c.label} <span className="text-[#3a4450]">{c.used ? '×' + fmt(c.weight, 2) : 'contrôle'}</span></span>
@@ -316,7 +319,7 @@ function DetailPanel({ detail, onClose }: { detail: React.RefObject<Detail | nul
             ))}</p>
           </div>
         ))}
-        <div className="flex justify-between py-0.5 text-[#7d8795] tabular-nums"><span>courbe (repère)</span><span>{sgn(d.curve)}</span></div>
+        <div className="flex justify-between py-0.5 text-[#7d8795] tabular-nums"><span>courbe générique (contrôle seulement)</span><span>{sgn(d.curve)}</span></div>
         {d.test && (
           <div className="mt-2 rounded-lg bg-[#12161c] p-2">
             <p className="text-xs text-[#7d8795]">Test 3m + 6M · {noteLabel(d.midi)}–{noteLabel(d.test.mid)} et {noteLabel(d.test.mid)}–{noteLabel(d.test.hi)}</p>

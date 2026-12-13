@@ -222,3 +222,16 @@ export function test3m6M(lo: number, loNote: TunedNote, tuned: Tuned): { mid: nu
   return { mid: lo + 3, hi: lo + 12, m3: Math.abs(partial(loNote, 6) - partial(mid, 5)), M6: Math.abs(partial(mid, 5) - partial(hi, 3)) };
 }
 export const noteLabel = lab;
+
+/**
+ * Repli quand aucune note accordée n'est à l'octave, la double octave, la douzième, la quinte, la quarte ou dans l'octave de partition.
+ * Pas de courbe générique : tempérament égal (sur la 1re partielle) depuis la note accordée la plus proche,
+ * ou depuis le diapason si rien n'est encore accordé. C'est un repère d'approche, la note sera reprise par ses octaves.
+ */
+export function fallbackCents(midi: number, tuned: Tuned, f0: number, B: number, la4: number, offset = 0): { cents: number; label: string } {
+  const f1 = f0 * Math.sqrt(1 + B);
+  const keys = Object.keys(tuned).map(Number).filter(m => m !== midi);
+  if (!keys.length) return { cents: 1200 * Math.log2(f1 / (la4 * Math.pow(2, (midi - 69) / 12))) - offset, label: `diapason ${String(la4).replace('.', ',')} Hz` };
+  const n = keys.sort((a, b) => Math.abs(a - midi) - Math.abs(b - midi) || b - a)[0];
+  return { cents: 1200 * Math.log2(f1 / (partial(tuned[n], 1) * Math.pow(2, (midi - n) / 12))), label: `approche depuis ${lab(n)}` };
+}

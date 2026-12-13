@@ -90,3 +90,17 @@ describe('octaves sur les vraies partielles de la note accordée', () => {
     expect(octavePairs(53, 41, { f0: 87.4, B: 0 }, 174.8, 0).every(p => Math.abs(p.cents) < 1e-9)).toBe(true);
   });
 });
+
+import { fallbackCents } from '../../tuning/reference';
+describe('repli sans courbe générique', () => {
+  it('rien d’accordé : diapason ; sinon tempérament égal depuis la note accordée la plus proche', () => {
+    const B = 1e-3, f1 = 440, f0 = f1 / Math.sqrt(1 + B);
+    expect(Math.abs(fallbackCents(69, {}, f0, B, 440).cents)).toBeLessThan(1e-9);
+    expect(fallbackCents(69, {}, f0, B, 442).label).toMatch(/diapason 442/);
+    // Do4 avec seulement La4 accordé à +1 ct : visé à 9 demi-tons égaux sous ce La4 réel
+    const A4 = { f0: 440 * 2 ** (1 / 1200), B: 0 }, c4 = A4.f0 * 2 ** (-9 / 12);
+    const r = fallbackCents(60, { 69: A4 }, c4 / Math.sqrt(1 + B), B, 440);
+    expect(Math.abs(r.cents)).toBeLessThan(1e-9);
+    expect(r.label).toBe('approche depuis La4');
+  });
+});
