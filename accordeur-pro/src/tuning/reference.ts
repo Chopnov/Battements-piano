@@ -14,7 +14,13 @@
 import type { OctaveType } from './stretch';
 import type { PartialMatch } from '../dsp/types';
 
-export interface TunedNote { f0: number; B: number }
+/**
+ * Note accordée telle qu'elle sonne : f0 virtuelle, B, et les partielles réellement mesurées (k → [Hz, dBFS]).
+ * Les partielles mesurées priment sur le modèle f0, B : une vraie corde s'en écarte de 1 à 3 ct sur certains rangs
+ * (corde filée, chevalet, corde fatiguée), et c'est ce pic réel qui bat avec la note voisine. Viser le modèle, c'est
+ * ce qui laisse battre une octave alors que le stroboscope est figé.
+ */
+export interface TunedNote { f0: number; B: number; p?: Record<number, [number, number]> }
 export type Tuned = Record<number, TunedNote>;
 
 export type Plan =
@@ -22,14 +28,63 @@ export type Plan =
   | { kind: 'partition'; lo: number; hi: number }
   | { kind: 'courbe' };
 
-export const partial = (n: TunedNote, k: number) => k * n.f0 * Math.sqrt(1 + n.B * k * k);
+/** Partielle k de la note accordée : le pic mesuré s'il existe, sinon le modèle. */
+export const partial = (n: TunedNote, k: number) => n.p?.[k]?.[0] ?? k * n.f0 * Math.sqrt(1 + n.B * k * k);
+/** Partielle k selon le seul modèle f0, B (pour la comparaison). */
+export const modelPartial = (n: TunedNote, k: number) => k * n.f0 * Math.sqrt(1 + n.B * k * k);
+
+/**
+ * Résume les pics d'une frappe (fenêtres des dernières 0,5 s) : médiane de fréquence et de niveau par rang,
+ * pour les rangs trouvés dans au moins 40 % des fenêtres.
+ */
+export function summarizePartials(frames: PartialMatch[][]): Record<number, [number, number]> {
+  const by: Record<number, { f: number[]; m: number[] }> = {};
+  for (const fr of frames) for (const q of fr) {
+    if (Math.abs(q.residualCents) >= 15) continue;
+    (by[q.k] ??= { f: [], m: [] }); by[q.k].f.push(q.freq); by[q.k].m.push(q.magDb);
+  }
+  const med = (a: number[]) => { const s = [...a].sort((x, y) => x - y), h = s.length >> 1; return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; };
+  const out: Record<number, [number, number]> = {};
+  for (const [k, v] of Object.entries(by)) if (v.f.length >= Math.max(2, 0.4 * frames.length)) out[Number(k)] = [med(v.f), med(v.m)];
+  return out;
+}
 
 /** Rang j de l'octave (partielle 2j de la grave contre j de l'aiguë) selon le type choisi et la note grave de l'octave. */
 export function octaveRank(lo: number, oct: OctaveType): number {
   if (oct === '2:1') return 1;
   if (oct === '4:2') return 2;
   if (oct === '6:3') return 3;
-  return lo < 48 ? 3 : 2; // mixte : 6:3 sous le Do3, 4:2 au-dessus
+  return lo < 48 ? 3 : 2; // mixte (et repli de « propre ») : 6:3 sous le Do3, 4:2 au-dessus
+}
+
+/** Une paire de partielles qui coïncident dans l'octave : partielle 2j de la grave contre j de l'aiguë. */
+export interface OctavePair { j: number; name: string; cents: number; beatHz: number; /** pic trouvé sur les deux cordes */ measured: boolean; /** poids pour l'octave propre */ w: number }
+
+/**
+ * Toutes les paires de l'octave entre la note jouée et une note accordée à l'octave (ref = midi ± 12).
+ * cents : écart de la note jouée pour que cette paire ne batte pas ; beatHz : battement de la paire (+ si la note jouée est trop haute).
+ * Poids : amplitude de la plus faible des deux partielles (c'est elle qui fixe la profondeur du battement) × fréquence²
+ * (à écart égal en cents, une paire plus aiguë bat plus vite). Minimiser Σ poids × écart², c'est rendre l'octave la moins battante à l'oreille.
+ */
+export function octavePairs(midi: number, refMidi: number, ref: TunedNote, f0: number, B: number, partials?: PartialMatch[]): OctavePair[] {
+  const playedIsLo = midi < refMidi, out: OctavePair[] = [];
+  for (let j = 1; j <= 4; j++) {
+    const kP = playedIsLo ? 2 * j : j, kR = playedIsLo ? j : 2 * j;
+    const live = partials?.find(x => x.k === kP && Math.abs(x.residualCents) < 15), rp = ref.p?.[kR];
+    const fP = live ? live.freq : kP * f0 * Math.sqrt(1 + B * kP * kP), fR = partial(ref, kR);
+    const measured = !!live && !!rp;
+    const amp = measured ? Math.pow(10, Math.min(live!.magDb, rp![1]) / 20) : 0;
+    out.push({ j, name: `${2 * j}:${j}`, cents: 1200 * Math.log2(fP / fR), beatHz: fP - fR, measured, w: amp * fR * fR });
+  }
+  return out;
+}
+
+/** Octave propre : moyenne des paires mesurées pondérée par leurs poids. null si aucune paire n'est mesurée sur les deux cordes. */
+export function cleanOctave(pairs: OctavePair[]): { cents: number; main: OctavePair } | null {
+  const m = pairs.filter(p => p.measured && p.w > 0);
+  if (!m.length) return null;
+  const W = m.reduce((t, p) => t + p.w, 0);
+  return { cents: m.reduce((t, p) => t + p.w * p.cents, 0) / W, main: [...m].sort((a, b) => b.w - a.w)[0] };
 }
 
 /** Comment viser la touche midi, d'après les notes déjà accordées. */
@@ -76,7 +131,7 @@ export function planLabel(p: Plan): string {
 /* ---------- Cible par compromis entre plusieurs intervalles ---------- */
 
 /** Un intervalle avec une note déjà accordée : écart (cents) de la note jouée à ce que demande cet intervalle seul. */
-export interface Constraint { label: string; ref: number; cents: number; weight: number; /** octave, double octave, partition : décide de la cible */ primary?: boolean; /** compté dans le compromis */ used?: boolean; /** battement de cet intervalle (Hz, signé : + si la note jouée est trop haute) */ beatHz?: number }
+export interface Constraint { label: string; ref: number; cents: number; weight: number; /** octave, double octave, partition : décide de la cible */ primary?: boolean; /** compté dans le compromis */ used?: boolean; /** battement de cet intervalle (Hz, signé : + si la note jouée est trop haute) */ beatHz?: number; /** octave : battement de chaque paire de partielles */ pairs?: OctavePair[]; /** octave propre : paire qui pèse le plus */ mainPair?: string }
 
 interface Kind { d: number; name: string; p: (lo: number) => [number, number]; et: number; w: number }
 // p : partielles qui doivent coïncider (grave, aiguë) ; et : écart voulu en tempérament égal sur ces partielles (cents, note aiguë vs pure)
@@ -98,6 +153,14 @@ export function constraintsFor(midi: number, tuned: Tuned, oct: OctaveType, f0: 
       const r = midi + sgn * K.d, ref = tuned[r];
       if (!ref || r === midi) continue;
       const lo = Math.min(midi, r), [pLo, pHi] = K.p(lo), playedIsLo = midi === lo;
+      if (K.d === 12 && oct === 'propre') {
+        const pairs = octavePairs(midi, r, ref, f0, B, partials), cl = cleanOctave(pairs);
+        if (cl) {
+          // battement affiché : celui de la paire qui pèse le plus (c'est lui qu'on entend d'abord)
+          out.push({ label: `octave propre sur ${lab(r)}`, ref: r, cents: cl.cents, beatHz: cl.main.beatHz, weight: K.w, primary: true, pairs, mainPair: cl.main.name });
+          continue;
+        }
+      }
       // double octave à cheval sur deux types d'octave (6:3 puis 4:2) : pas de partielles cohérentes avec les deux, on s'en passe
       if (K.d === 24 && octaveRank(lo, oct) !== octaveRank(lo + 12, oct)) continue;
       const kPlayed = playedIsLo ? pLo : pHi, kRef = playedIsLo ? pHi : pLo;
@@ -107,7 +170,8 @@ export function constraintsFor(midi: number, tuned: Tuned, oct: OctaveType, f0: 
       const cents = raw - want;
       const beatHz = mp - partial(ref, kRef) * Math.pow(2, want / 1200);
       const label = K.name === 'octave' ? `octave ${pLo}:${pHi} sur ${lab(r)}` : `${K.name} sur ${lab(r)}`;
-      out.push({ label, ref: r, cents, beatHz, weight: K.w * (found(kPlayed) ? 1 : 0.5), primary: K.d === 12 || K.d === 24 });
+      const pairs = K.d === 12 ? octavePairs(midi, r, ref, f0, B, partials) : undefined;
+      out.push({ label, ref: r, cents, beatHz, weight: K.w * (found(kPlayed) ? 1 : 0.5), primary: K.d === 12 || K.d === 24, pairs });
     }
   }
   // octave de partition : 12 demi-tons égaux entre ses deux extrémités accordées

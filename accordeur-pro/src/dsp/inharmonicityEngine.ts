@@ -248,6 +248,12 @@ function fitFromCandidate(p: Prep, peaks: SpectralPeak[], c: { f0: number; B: nu
   }));
   const rms = Math.sqrt(partials.reduce((a, q) => a + q.residualCents ** 2, 0) / partials.length);
   if (rms > o.maxRmsCents) return { rejected: 'poor-fit' };
+  // Pics écartés de l'ajustement (partielle qui s'éloigne du modèle) : gardés à part, poids nul. Ils ne comptent pas pour f0 et B,
+  // mais ce sont eux qui battent avec la note voisine : l'accord des octaves les utilise tels quels.
+  for (const u of obs) if (!used.includes(u)) partials.push({
+    k: u.k, freq: u.freq, snrDb: u.snr, magDb: u.mag, residualCents: centsBetween(u.freq, partialFreq(fit.f0, fit.B, u.k)), weight: 0, outlier: true,
+  });
+  partials.sort((a, b) => a.k - b.k);
 
   // Filtre de cohérence harmonique : part de l'énergie des pics significatifs expliquée par la série f_k.
   const maxMag = Math.max(...peaks.map(q => q.magDb));

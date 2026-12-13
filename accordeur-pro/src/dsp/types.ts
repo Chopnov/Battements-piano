@@ -15,6 +15,8 @@ export interface PartialMatch {
   /** Écart au modèle de Fletcher ajusté (cents) */
   residualCents: number;
   weight: number;
+  /** Pic trouvé mais écarté de l'ajustement de Fletcher (trop loin du modèle) : poids nul, gardé pour les battements réels */
+  outlier?: boolean;
 }
 
 export interface FitResult {

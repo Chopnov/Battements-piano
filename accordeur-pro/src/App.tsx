@@ -6,22 +6,23 @@ import {
   PROFILES, OCTAVES, profileB, refinedB, stretchCurve, toleranceFor, frLabel, medianB, isOutlier,
   type Measures, type OctaveType,
 } from './tuning/stretch';
-import { constraintsFor, combine, test3m6M, noteLabel, partial, type Tuned, type Constraint } from './tuning/reference';
+import { constraintsFor, combine, test3m6M, noteLabel, partial, summarizePartials, type Tuned, type Constraint } from './tuning/reference';
+import type { PartialMatch } from './dsp/types';
 
-export const VERSION = '0.6.0-essai';
+export const VERSION = '0.7.0-essai';
 
 /** Notes proposées pour la mesure rapide « médium » : un La par octave de La2 à La6. */
 const QUICK = [45, 57, 69, 81, 93];
 const PRESETS_HZ = [438, 440, 441, 442, 443, 444];
 
 interface Saved { v?: number; la4: number; offset: number; profile: string; oct: OctaveType; meas: Measures; tuned: Tuned }
-// octaves mixtes par défaut : en 4:2 les octaves des basses sortaient trop serrées au premier essai
-const DEFAULTS: Saved = { v: 2, la4: 440, offset: 0, profile: 'droit', oct: 'mixte', meas: {}, tuned: {} };
+// octaves « propres » par défaut : la note visée est celle dont l'octave bat le moins, toutes paires de partielles mesurées confondues
+const DEFAULTS: Saved = { v: 3, la4: 440, offset: 0, profile: 'droit', oct: 'propre', meas: {}, tuned: {} };
 const KEY = 'accordeur-pro-essai';
 function load(): Saved {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || '{}');
-    if (s.v !== 2) { s.v = 2; s.oct = DEFAULTS.oct; }   // réglages de la 1re version : on repasse en mixte
+    if (s.v !== 3) { s.v = 3; s.oct = DEFAULTS.oct; }   // réglages des versions précédentes : on passe en octaves propres
     return { ...DEFAULTS, ...s };
   } catch { return DEFAULTS; }
 }
@@ -48,6 +49,8 @@ export function App() {
   const tracker = useRef(new NoteTracker());
   const prevState = useRef<ProcessorEvent['state']>('silent');
   const wake = useRef<WakeLockSentinel | null>(null);
+  /** pics de chaque fenêtre des 0,5 dernières s : la note laissée juste est mémorisée avec ses vraies partielles */
+  const winP = useRef<[number, PartialMatch[]][]>([]);
 
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch { /* stockage indisponible */ } }, [cfg]);
 
@@ -81,11 +84,12 @@ export function App() {
     const known = c ? tunedRef.current[c.midi] !== undefined : false;
     if (c && !measRef.current && c.midi === S.midi && S.winF.length >= 3 && S.avg != null && (known || S.ok || Math.abs(S.avg) <= S.tol)) {
       const f0 = Math.exp(S.winF.reduce((a, x) => a + Math.log(x[1]), 0) / S.winF.length);
-      setCfg(s => ({ ...s, tuned: { ...s.tuned, [c.midi]: { f0, B: c.B } } }));
+      const p = summarizePartials(winP.current.map(x => x[1]));
+      setCfg(s => ({ ...s, tuned: { ...s.tuned, [c.midi]: { f0, B: c.B, p } } }));
     }
     const newStrike = e.state === 'attack' && (prevState.current !== 'attack' || e.rejected === 'retrigger');
     prevState.current = e.state;
-    if (newStrike) { S.win = []; S.winF = []; S.trace = []; S.avg = null; }
+    if (newStrike) { S.win = []; S.winF = []; S.trace = []; S.avg = null; winP.current = []; }
     if (e.frame) {
       const f = e.frame, midi = f.note.midi;
       const Bnow = e.fused?.B ?? f.fit.B;
@@ -101,15 +105,17 @@ export function App() {
       if (comb && Math.abs(vCurve - v) > 10) warn.push(`loin de la courbe (${vCurve - v > 0 ? '−' : '+'}${fmt(Math.abs(vCurve - v), 0)} ct)`);
       S.refLabel = [comb ? comb.label : 'courbe', ...warn].join(' · ');
       const mb = comb?.main.beatHz;
-      S.beat = mb ?? null; S.beatName = mb != null ? comb!.main.label.split(' sur ')[0] : '';
+      S.beat = mb ?? null; S.beatName = mb != null ? (comb!.main.mainPair ? `octave ${comb!.main.mainPair}` : comb!.main.label.split(' sur ')[0]) : '';
       detail.current = { midi, parts: comb?.parts ?? [], cents: v, curve: vCurve, test: test3m6M(midi, { f0: f.fit.f0, B: Bnow }, tunedRef.current) };
-      if (midi !== S.midi) { S.midi = midi; S.win = []; S.winF = []; S.trace = []; S.disp = v; S.ok = false; S.okTime = 0; setCurrent(midi); }
+      if (midi !== S.midi) { winP.current = []; S.midi = midi; S.win = []; S.winF = []; S.trace = []; S.disp = v; S.ok = false; S.okTime = 0; setCurrent(midi); }
       if (S.disp == null) S.disp = v;
       S.meas = v; S.frozen = false; S.tol = toleranceFor(midi, la4Ref.current);
       S.win.push([e.time, v]);
       while (S.win.length && e.time - S.win[0][0] > 0.5) S.win.shift();
       S.winF.push([e.time, f.fit.f0]);
       while (S.winF.length && e.time - S.winF[0][0] > 0.5) S.winF.shift();
+      winP.current.push([e.time, f.fit.partials]);
+      while (winP.current.length && e.time - winP.current[0][0] > 0.5) winP.current.shift();
       const vals = S.win.map(x => x[1]), avg = vals.reduce((a, b) => a + b, 0) / vals.length;
       S.trace.push([e.time, avg]); while (S.trace.length && e.time - S.trace[0][0] > 2) S.trace.shift();
       S.avg = avg; S.sd = Math.sqrt(vals.reduce((a, b) => a + (b - avg) ** 2, 0) / vals.length);
@@ -150,7 +156,7 @@ export function App() {
     const to = t.nudge(d);
     if (to !== undefined) {
       // la lecture repart à la fenêtre suivante, attribuée à la bonne touche
-      S.midi = to; setCurrent(to); S.win = []; S.winF = []; S.avg = null; S.disp = null; S.meas = null;
+      winP.current = []; S.midi = to; setCurrent(to); S.win = []; S.winF = []; S.avg = null; S.disp = null; S.meas = null;
     }
   }
 
@@ -267,7 +273,7 @@ export function App() {
             ))}
           </div>
           <h3 className="mb-2 mt-4 font-semibold">Octaves</h3>
-          <div className="grid grid-cols-4 gap-1.5">
+          <div className="grid grid-cols-5 gap-1.5">
             {OCTAVES.map(o => (
               <button key={o.id} onClick={() => setCfg(s => ({ ...s, oct: o.id }))}
                 className={chip + ' px-1 ' + (o.id === cfg.oct ? '!border-[#74deae] text-[#74deae]' : '')}>{o.label}</button>
@@ -300,6 +306,14 @@ function DetailPanel({ detail, onClose }: { detail: React.RefObject<Detail | nul
           <div key={i} className="flex justify-between py-0.5 tabular-nums">
             <span className={c.used ? 'text-[#c3cad3]' : 'text-[#7d8795]'}>{c.label} <span className="text-[#3a4450]">{c.used ? '×' + fmt(c.weight, 2) : 'contrôle'}</span></span>
             <span className={Math.abs(c.cents - d.cents) > 3 ? 'text-[#ef8b5b]' : ''}>{sgn(c.cents)}</span>
+          </div>
+        ))}
+        {d.parts.filter(c => c.pairs).map((c, i) => (
+          <div key={'p' + i} className="mt-2 rounded-lg bg-[#12161c] p-2">
+            <p className="text-xs text-[#7d8795]">Battements de l'octave avec {noteLabel(c.ref)}, paire par paire{c.mainPair ? ` (la ${c.mainPair} pèse le plus)` : ''}</p>
+            <p className="tabular-nums">{c.pairs!.map(p => (
+              <span key={p.j} className={'mr-3 ' + (p.measured ? '' : 'text-[#3a4450]')}>{p.name} {fmt(Math.abs(p.beatHz))} b/s</span>
+            ))}</p>
           </div>
         ))}
         <div className="flex justify-between py-0.5 text-[#7d8795] tabular-nums"><span>courbe (repère)</span><span>{sgn(d.curve)}</span></div>
