@@ -15,8 +15,9 @@ export const PROFILES: PianoProfile[] = [
   { id: 'queue', label: 'Grand queue', sub: 'plus de 210 cm', b40: 1.5e-4, brk: 20 },
 ];
 
-export type OctaveType = 'mixte' | '2:1' | '4:2' | '6:3';
+export type OctaveType = 'propre' | 'mixte' | '2:1' | '4:2' | '6:3';
 export const OCTAVES: { id: OctaveType; label: string; sub: string }[] = [
+  { id: 'propre', label: 'Propre', sub: "l'octave qui bat le moins : 2:1, 4:2, 6:3 et 8:4 mesurées sur les deux cordes, pesées selon leur force" },
   { id: 'mixte', label: 'Mixte', sub: '6:3 sous le Do3, 4:2 au-dessus' },
   { id: '2:1', label: '2:1', sub: 'octaves serrées' },
   { id: '4:2', label: '4:2', sub: 'standard' },

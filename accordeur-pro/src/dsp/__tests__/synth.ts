@@ -25,6 +25,8 @@ export interface NoteSpec {
   hammerMs?: number;
   /** gain du partiel k=1 (ex. 0,1 = −20 dB : fondamentale faible, cas typique des erreurs d'octave) */
   k1Gain?: number;
+  /** écart (cents) de certaines partielles au modèle de Fletcher, comme sur une vraie corde (filée, chevalet, corde défectueuse) */
+  detune?: Record<number, number>;
 }
 
 /** Note de piano synthétique : partiels de Fletcher, amplitudes décroissantes avec le rang, décroissance exponentielle plus rapide dans l'aigu. */
@@ -32,7 +34,7 @@ export function synthNote(spec: NoteSpec, seed = 1): Float32Array {
   const { f0, B, dur } = spec, kMin = spec.kMin ?? 1, kMax = spec.kMax ?? 14, level = spec.level ?? 0.12;
   const n = Math.round(dur * SR), x = new Float32Array(n), r = rng(seed);
   for (let k = kMin; k <= kMax; k++) {
-    const f = partialFreq(f0, B, k);
+    const f = partialFreq(f0, B, k) * Math.pow(2, (spec.detune?.[k] ?? 0) / 1200);
     if (f > 20000) break;
     const a = level * Math.pow(k, -0.5) * (0.5 + 0.5 * Math.abs(Math.sin(Math.PI * k / 8.3))) * (k === 1 ? spec.k1Gain ?? 1 : 1);
     const tau = 4 / (1 + 0.3 * (k - 1)), ph = 2 * Math.PI * r.u(), w = (2 * Math.PI * f) / SR;
